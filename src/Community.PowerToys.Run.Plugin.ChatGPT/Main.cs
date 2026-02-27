@@ -5,8 +5,11 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Text;
 using System.Web;
+using Wox.Plugin.Settings;
 using ManagedCommon;
 using Wox.Infrastructure;
 using Wox.Plugin;
@@ -15,8 +18,10 @@ using BrowserInfo = Wox.Plugin.Common.DefaultBrowserInfo;
 
 namespace Community.PowerToys.Run.Plugin.ChatGPT
 {
-    public class Main : IPlugin, IPluginI18n, IContextMenu, IReloadable, IDisposable
+    public class Main : IPlugin, IPluginI18n, IContextMenu, ISettingProvider, IReloadable, IDisposable
     {
+        private const string OpenDesktopAppWhenAvailableOptionKey = "OpenDesktopAppWhenAvailable";
+
         // Should only be set in Init()
         private Action onPluginError;
 
@@ -25,6 +30,8 @@ namespace Community.PowerToys.Run.Plugin.ChatGPT
         private string _iconPath;
 
         private bool _disposed;
+
+        private bool _openDesktopAppWhenAvailable;
 
         public static string PluginID => "2FA48E560F1D45C09FB969D6C403AA13";
 
@@ -35,6 +42,24 @@ namespace Community.PowerToys.Run.Plugin.ChatGPT
         private static readonly CompositeFormat InBrowserName = System.Text.CompositeFormat.Parse(Properties.Resources.plugin_in_browser_name);
         private static readonly CompositeFormat Open = System.Text.CompositeFormat.Parse(Properties.Resources.plugin_open);
         private static readonly CompositeFormat SearhFailed = System.Text.CompositeFormat.Parse(Properties.Resources.plugin_search_failed);
+
+        public IEnumerable<PluginAdditionalOption> AdditionalOptions
+        {
+            get
+            {
+                return new[]
+                {
+                    new PluginAdditionalOption
+                    {
+                        Key = OpenDesktopAppWhenAvailableOptionKey,
+                        DisplayLabel = "Use ChatGPT desktop app when available",
+                        DisplayDescription = "Prefer the installed ChatGPT desktop app; fall back to the browser if it is not found.",
+                        PluginOptionType = PluginAdditionalOption.AdditionalOptionType.Checkbox,
+                        Value = _openDesktopAppWhenAvailable,
+                    },
+                };
+            }
+        }
 
         public List<ContextMenuResult> LoadContextMenus(Result selectedResult)
         {
@@ -54,13 +79,13 @@ namespace Community.PowerToys.Run.Plugin.ChatGPT
                 results.Add(new Result
                 {
                     Title = Properties.Resources.plugin_description,
-                    SubTitle = string.Format(CultureInfo.CurrentCulture, InBrowserName, BrowserInfo.Name ?? BrowserInfo.MSEdgeName),
+                    SubTitle = BuildSubTitleForEmptyQuery(),
                     QueryTextDisplay = string.Empty,
                     IcoPath = _iconPath,
                     ProgramArguments = arguments,
                     Action = action =>
                     {
-                        if (!Helper.OpenCommandInShell(BrowserInfo.Path, BrowserInfo.ArgumentsPattern, arguments))
+                        if (!OpenDesktopApp(arguments) && !Helper.OpenCommandInShell(BrowserInfo.Path, BrowserInfo.ArgumentsPattern, arguments))
                         {
                             onPluginError();
                             return false;
@@ -78,7 +103,7 @@ namespace Community.PowerToys.Run.Plugin.ChatGPT
                 var result = new Result
                 {
                     Title = searchTerm,
-                    SubTitle = string.Format(CultureInfo.CurrentCulture, Open, BrowserInfo.Name ?? BrowserInfo.MSEdgeName),
+                    SubTitle = BuildSubTitleForSearch(),
                     QueryTextDisplay = searchTerm,
                     IcoPath = _iconPath,
                 };
@@ -88,7 +113,7 @@ namespace Community.PowerToys.Run.Plugin.ChatGPT
                 result.ProgramArguments = arguments;
                 result.Action = action =>
                 {
-                    if (!Helper.OpenCommandInShell(BrowserInfo.Path, BrowserInfo.ArgumentsPattern, arguments))
+                    if (!OpenDesktopApp(arguments) && !Helper.OpenCommandInShell(BrowserInfo.Path, BrowserInfo.ArgumentsPattern, arguments))
                     {
                         onPluginError();
                         return false;
@@ -121,6 +146,11 @@ namespace Community.PowerToys.Run.Plugin.ChatGPT
             };
         }
 
+        public void UpdateSettings(PowerLauncherPluginSettings settings)
+        {
+            _openDesktopAppWhenAvailable = settings?.AdditionalOptions?.FirstOrDefault(x => x.Key == OpenDesktopAppWhenAvailableOptionKey)?.Value ?? false;
+        }
+
         public string GetTranslatedPluginTitle()
         {
             return Properties.Resources.plugin_name;
@@ -146,6 +176,57 @@ namespace Community.PowerToys.Run.Plugin.ChatGPT
             {
                 _iconPath = "Images/ChatGPT.dark.png";
             }
+        }
+
+        private static string[] DesktopAppPaths()
+        {
+            return new[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "ChatGPT", "ChatGPT.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ChatGPT", "ChatGPT.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "ChatGPT", "ChatGPT.exe"),
+            };
+        }
+
+        private bool OpenDesktopApp(string arguments)
+        {
+            if (!_openDesktopAppWhenAvailable)
+            {
+                return false;
+            }
+
+            var appPath = DesktopAppPaths().FirstOrDefault(File.Exists);
+            if (string.IsNullOrEmpty(appPath))
+            {
+                return false;
+            }
+
+            return Helper.OpenCommandInShell(appPath, "\"{0}\"", arguments);
+        }
+
+        private bool IsDesktopAppAvailable()
+        {
+            return _openDesktopAppWhenAvailable && DesktopAppPaths().Any(File.Exists);
+        }
+
+        private string BuildSubTitleForEmptyQuery()
+        {
+            if (IsDesktopAppAvailable())
+            {
+                return "In ChatGPT desktop app";
+            }
+
+            return string.Format(CultureInfo.CurrentCulture, InBrowserName, BrowserInfo.Name ?? BrowserInfo.MSEdgeName);
+        }
+
+        private string BuildSubTitleForSearch()
+        {
+            if (IsDesktopAppAvailable())
+            {
+                return "Prompt ChatGPT with desktop app";
+            }
+
+            return string.Format(CultureInfo.CurrentCulture, Open, BrowserInfo.Name ?? BrowserInfo.MSEdgeName);
         }
 
         public void ReloadData()
